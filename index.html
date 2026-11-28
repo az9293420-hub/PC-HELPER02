@@ -115,10 +115,182 @@
 <!-- ЧАТ ИИ-ПОМОЩНИКА -->
 <div id="chatBox">
   <b>🤖 ИИ помощник</b>
-  <div id="chatLog"></div>
-  <input type="text" id="chatIn" placeholder="Например: 90000 или «подскажи БП»" onkeydown="if(event.key==='Enter')sendChat()">
-  <button class="btn small" onclick="sendChat()">Отправить</button>
-  <button class="btn small" onclick="toggleChat()">✕</button>
+ // ==================== ИИ-ПОМОЩНИК ====================
+function toggleChat() {
+  const b = document.getElementById('chatBox');
+  b.style.display = b.style.display === 'block' ? 'none' : 'block';
+}
+function chatAdd(text, who) {
+  const log = document.getElementById('chatLog');
+  const div = document.createElement('div');
+  div.className = who;
+  if (who === 'user') div.textContent = 'Вы: ' + text;
+  else div.innerHTML = '🤖: ' + text;
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+}
+function sendChat() {
+  const inp = document.getElementById('chatIn');
+  const t = inp.value.trim();
+  if (!t) return;
+  chatAdd(t, 'user');
+  inp.value = '';
+  setTimeout(() => chatAdd(aiAnswer(t), 'bot'), 200);
+}
+
+// --- распознавание названий комплектующих в тексте ---
+const compact = s => (s || '').toLowerCase().replace(/[^a-z0-9а-яё]/g, '');
+const BRAND_WORDS = ['nvidia', 'amd', 'radeon', 'geforce', 'intel', 'core', 'ryzen', 'ultra', 'arc',
+  'deepcool', 'corsair', 'zalman', 'chieftec', 'asus', 'gaming'];
+const NOISE_WORDS = ['rgb', 'argb', 'atx', 'nvme', 'gold', 'platinum', 'flow', 'dynamic', 'evo', 'xl', 'rev', 'revision'];
+
+function tokensOf(name) {
+  return name.replace(/$(.*?)$/g, ' ')
+    .split(/[^a-zа-яё0-9]+/i)
+    .filter(Boolean)
+    .filter(tok => !BRAND_WORDS.includes(tok.toLowerCase()))
+    .filter(tok => !/^\d+(w|вт|гб|gb)$/i.test(tok))
+    .filter(tok => !NOISE_WORDS.includes(tok.toLowerCase()))
+    .filter(tok => tok.length >= 2);
+}
+
+// ищет элемент списка по упоминанию в тексте (учитывает частичное совпадение)
+function findItem(items, text) {
+  const t = compact(text);
+  let best = null, bestScore = 0, bestUn = 99, tie = false;
+  for (const it of items) {
+    let score = 0, un = 0;
+    for (const tok of tokensOf(it[1])) {
+      const c = compact(tok);
+      if (t.includes(c)) score += c.length;
+      else if (c.length >= 4 && t.includes(c.slice(0, 4))) score += 2;
+      else un++;
+    }
+    if (score === 0) continue;
+    if (score > bestScore || (score === bestScore && un < bestUn)) { best = it; bestScore = score; bestUn = un; tie = false; }
+    else if (score === bestScore && un === bestUn && it !== best) tie = true;
+  }
+  return tie ? null : best; // при неоднозначности просим уточнить
+}
+
+const NO_GPU_LIST = GPUs.filter(g => g[0] !== 'none');
+const ALL_CPUS = Object.values(CPUs).flat();
+
+// сборка вокруг выбранной видеокарты
+function buildAroundGPU(gpu, cpuOpt, budget) {
+  budget = budget || Infinity;
+  let cpu = cpuOpt || null, sid = null;
+  if (cpu) {
+    for (const s of Object.keys(CPUs)) if (CPUs[s].some(c => c[0] === cpu[0])) sid = s;
+  }
+  if (!cpu) { // подбираем процессор под карту по цене и поколению
+    let bestDiff = Infinity, bestPlat = 99;
+    for (const s of PLAT_ORDER) {
+      for (const c of CPUs[s]) {
+        if (gpu[5] - c[3] > 6) continue;
+        if (/igpu/i.test(c[1])) continue;
+        const ratio = c[2] / (gpu[2] || 1);
+        if (ratio < 0.15 || ratio > 1.5) continue;
+        const diff = Math.abs(c[2] - 0.5 * gpu[2]);
+        const platIdx = PLAT_ORDER.indexOf(s);
+        if (diff < bestDiff - 1) { bestDiff = diff; bestPlat = platIdx; cpu = c; sid = s; }
+        else if (Math.abs(diff - bestDiff) <= 1 && platIdx < bestPlat) { bestDiff = diff; bestPlat = platIdx; cpu = c; sid = s; }
+      }
+    }
+  }
+  if (!cpu || !sid) return null;
+
+  const psus = PSU.filter(p => p[3] >= gpu[3] + 150);
+  if (!psus.length) return null;
+  const psu = psus.reduce((a, b) => a[2] < b[2] ? a : b);
+  const mb = MB[sid].find(m => /b\d/i.test(m[1])) || MB[sid][0];
+  const minGb = gpu[3] > 0 ? 16 : 8;
+  const ramList = RAM[sid];
+  let ram = ramList.filter(r => r[3] >= minGb && r[3] <= 32).pop()
+         || ramList.find(r => r[3] >= minGb) || ramList[ramList.length - 1];
+  if (gpu[2] < 30000) ram = ramList.find(r => r[3] >= minGb) || ram;
+  let ssd = gpu[2] >= 40000 ? find(SSD, 'ssd_2t') : find(SSD, 'ssd_1t');
+  let cse = gpu[2] >= 55000 ? find(CASES, 'h5') : (gpu[2] >= 25000 ? find(CASES, 'cc560') : find(CASES, 'n4'));
+  const tot = () => cpu[2] + gpu[2] + mb[2] + ram[2] + ssd[2] + psu[2] + cse[2];
+  // если задан бюджет — ужимаем память, SSD и корпус
+  if (tot() > budget) {
+    ssd = find(SSD, 'ssd_512');
+    if (tot() > budget) ssd = find(SSD, 'ssd_240');
+    ram = ramList.find(r => r[3] >= minGb) || ram;
+    cse = find(CASES, 'used_case');
+  }
+  if (tot() > budget) return null;
+  return { sid, gpu, cpu, mb, ram, ssd, psu, case: cse, total: tot() };
+}
+
+function aiAnswer(t) {
+  const lower = t.toLowerCase();
+  const wantBuild = /собер|сборк/i.test(t);
+  const psuAsk = /подойд|подойдет|хватит/i.test(lower);
+
+  // 1. «Собери компьютер на видеокарте …»
+  if (wantBuild) {
+    const gpu = findItem(NO_GPU_LIST, t);
+    if (gpu) {
+      const cpu = findItem(ALL_CPUS, t);
+      const nums = [...t.matchAll(/\d{4,7}/g)].map(m => Number(m[0])).filter(n => n >= 20000);
+      const budget = nums.length ? nums[nums.length - 1] : Infinity;
+      const r = buildAroundGPU(gpu, cpu, budget);
+      if (!r) return 'Не получилось собрать такую сборку — попробуй другую видеокарту или напиши бюджет.';
+      window.LAST_CHAT_BUILD = { sid: r.sid, cpu: r.cpu, gpu: r.gpu, mb: r.mb, ram: r.ram, ssd: r.ssd, psu: r.psu, case: r.case };
+      return `Собрал сборку на видеокарте <b>${r.gpu[1]}</b>: ${r.cpu[1]} + ${r.mb[1]} + ${r.ram[1]} + ${r.ssd[1]} + ${r.psu[1]} + ${r.case[1]}. Общая цена ≈ <b>${fmt(r.total)}</b>. Ожидаемый ФПС (1080p/1440p): ≈ ${r.gpu[4]}. <button class="btn small" onclick='loadBuild(window.LAST_CHAT_BUILD)'>Загрузить в конфигуратор</button>`;
+    }
+    if (/видеокарт/i.test(t)) return 'Задай вопрос конкретней: укажи видеокарту из списка конфигуратора, например «собери компьютер на видеокарте RTX 4060».';
+  }
+
+  // 2. «Подойдёт ли этот блок питания в сборку на … и … ?»
+  if (psuAsk && (findItem(PSU, t) || findItem(NO_GPU_LIST, t) || /вт|w\b/.test(lower))) {
+    const psu = findItem(PSU, t);
+    const cpu = findItem(ALL_CPUS, t);
+    const gpu = findItem(NO_GPU_LIST, t);
+    if (!gpu) return 'Задай вопрос конкретней: напиши, например, «Подойдёт ли DeepCool PF650 в сборку на Ryzen 5 5600 и RTX 4060?»';
+    const need = gpu[3] + 150;
+    const cheaper = PSU.filter(p => p[3] >= need).sort((a, b) => a[2] - b[2])[0];
+    const hpwr = gpu[3] >= 300 && (!psu || !/^(zm|pq|pn|px)/.test(psu[0]))
+      ? ' Для такой видеокарты лучше БП с разъёмом 12VHPWR (ATX 3.0/3.1) — например, Zalman ZM750-GV3, DeepCool PQ750G, PN750M или PX1200G.' : '';
+    if (psu) {
+      const ok = psu[3] >= need;
+      return (ok
+        ? `Да, <b>${psu[1]}</b> подойдёт для сборки на ${cpu ? cpu[1] : 'твоя система'} + <b>${gpu[1]}</b>: видеокарте нужно ${gpu[3]} Вт + 150 Вт на систему = около ${need} Вт, у БП ${psu[3]} Вт (запас ${psu[3] - need} Вт).`
+        : `Нет, <b>${psu[1]}</b> не хватит для ${cpu ? cpu[1] : 'такой системы'} + <b>${gpu[1]}</b>: нужно около ${need} Вт, а у БП только ${psu[3]} Вт.`) +
+        (!ok && cheaper ? ` Минимум возьми ${cheaper[1]} (${fmt(cheaper[2])}) или мощнее.` : '') + hpwr;
+    }
+    const w = lower.match(/(\d{3,4})\s*(вт|w)\b/);
+    if (w) {
+      const watt = Number(w[1]);
+      return (watt >= need ? `Да, БП на ${watt} Вт подойдёт` : `Нет, ${watt} Вт маловато`) +
+        ` для ${cpu ? cpu[1] : 'такой системы'} + <b>${gpu[1]}</b>: нужно около ${need} Вт.` +
+        (cheaper ? ` Минимум — ${cheaper[1]} (${fmt(cheaper[2])}).` : '') + hpwr;
+    }
+    return `Для видеокарты ${gpu[1]} нужен БП минимум на ${need} Вт. Подойдёт, например, ${cheaper ? cheaper[1] : 'любой от ' + need + ' Вт'}.`;
+  }
+
+  // 3. Бюджет цифрой
+  const num = t.match(/\d{4,7}/);
+  if (num && Number(num[0]) >= 20000) {
+    document.getElementById('budgetIn').value = num[0];
+    pickByBudget();
+    return 'Подобрал сборку под ' + fmt(Number(num[0])) + ' — результат в разделе «Подбор по бюджету» выше.';
+  }
+
+  // 4. Короткие подсказки
+  if (lower.includes('бп') || lower.includes('питани')) return 'Блок питания подбираю с запасом +150 Вт к видеокарте. Напиши «подойдёт ли [БП] в сборку на [процессор] и [видеокарта]» — проверю конкретную модель. Для RTX 5080/5090 берите ATX 3.1 с разъёмом 12VHPWR.';
+  if (lower.includes('памят') || lower.includes('ddr') || lower.includes('озу')) return 'Сейчас DDR5 в дефиците: 32 ГБ 6000 МГц стоят около 34 000 ₽, 64 ГБ — от 175 000 ₽. DDR4 дешевле: 32 ГБ 3600 — около 15 000 ₽. Оптимум на сегодня — 32 ГБ.';
+  if (lower.includes('fps') || lower.includes('фпс') || lower.includes('кадр')) return 'ФПС каждой видеокарты указан в конфигураторе (1080p / 1440p). После выбора карты он появится в сводке сборки.';
+  if (lower.includes('мастер') || lower.includes('ремонт') || lower.includes('сервис')) return 'Раздел «Мастерские по России» — выберите свой город кнопкой, карта покажет сервисы рядом. По умолчанию — Моздок.';
+  if (lower.includes('am3') || lower.includes('am4') || lower.includes('am5')) return 'AM3+ — только под б/у-сборку (платформа 2011–2016), AM4 — оптимум по цене, AM5 — актуальная платформа с DDR5. Смена сокета автоматически меняет процессоры, платы и память.';
+  if (lower.includes('корпус')) return 'Корпуса в списке от ARDOR Rare M6 (3 500 ₽) до LIAN LI O11 EVO XL (32 400 ₽, под E-ATX). Для мощных карт берите корпус с хорошей вентиляцией — CH560, H5 Flow или North XL.';
+  if (lower.includes('ssd') || lower.includes('накоп')) return 'SSD: 512 ГБ (3 500 ₽), 1 ТБ (6 000 ₽), 2 ТБ (14 000 ₽), 4 ТБ (26 000 ₽). Для игр оптимум — 1–2 ТБ NVMe.';
+
+  // 5. Не понял вопрос
+  return 'Задай вопрос конкретней 🙂 Я умею: подбирать сборку по бюджету (напиши сумму цифрой, например 90000), собирать ПК под видеокарту («собери компьютер на видеокарте RX 7800 XT») и проверять блоки питания («подойдёт ли DeepCool PF650 в сборку на Ryzen 5 5600 и RTX 4060»).';
+}
+
 </div>
 
 <script>
