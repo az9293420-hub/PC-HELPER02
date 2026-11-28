@@ -48,7 +48,12 @@
   <div class="header">
     <div class="logo">PS <span>Helper</span></div>
     <div>Конфигуратор ПК и мастерские по России</div>
-  </div>
+  </div>  ['am3p','AMD AM3+ (2011–2016, б/у)'],
+  ['am4','AMD AM4 (2017–2022)'],
+  ['am5','AMD AM5 (2022–2026)'],
+  ['l1200','Intel LGA1200 (2020–2021)'],
+  ['l1700','Intel LGA1700 (2021–2024)'],
+  ['l1851','Intel LGA1851 (2024–2026)']
 
   <div class="ai-banner" onclick="toggleChat()">🤖 ИИ помощник поможет вам в вашем вопросе — нажмите, чтобы открыть чат</div>
 
