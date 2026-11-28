@@ -123,13 +123,14 @@
 
 <script>
 // ==================== ДАННЫЕ ====================
+// Сокеты теперь в том же формате, что и остальные списки: [id, название]
 const SOCKETS = [
-  {id:'am3p', name:'AMD AM3+ (2011–2016, б/у)'},
-  {id:'am4',  name:'AMD AM4 (2017–2022)'},
-  {id:'am5',  name:'AMD AM5 (2022–2026)'},
-  {id:'l1200',name:'Intel LGA1200 (2020–2021)'},
-  {id:'l1700',name:'Intel LGA1700 (2021–2024)'},
-  {id:'l1851',name:'Intel LGA1851 (2024–2026)'}
+  ['am3p','AMD AM3+ (2011–2016, б/у)'],
+  ['am4','AMD AM4 (2017–2022)'],
+  ['am5','AMD AM5 (2022–2026)'],
+  ['l1200','Intel LGA1200 (2020–2021)'],
+  ['l1700','Intel LGA1700 (2021–2024)'],
+  ['l1851','Intel LGA1851 (2024–2026)']
 ];
 
 // [id, название, цена ₽, год]
@@ -249,19 +250,20 @@ const CASES = [
   ['o11xl','LIAN LI O11 EVO XL (E-ATX)',32400]
 ];
 
-const IGPU = {am4:'r5600g', l1200:'i511400', l1151_old:null};
 const PLAT_ORDER = ['am5','l1851','l1700','am4','l1200','am3p'];
 const CPU_RANK = {}; // заполняется автоматически по порядку в массиве
 Object.keys(CPUs).forEach(s => CPUs[s].forEach((c,i) => CPU_RANK[c[0]] = i));
-const GPU_RANK = {}; GPUs.forEach((g,i) => GPU_RANK[g[0]] = i);
 const fmt = n => n.toLocaleString('ru-RU') + ' ₽';
 const find = (arr,id) => arr.find(x => x[0] === id);
+const gpuPerf = g => parseInt(g[4]) || 0; // производительность = ФПС в 1080p
 
 // ==================== КОНФИГУРАТОР ====================
 function fillSelect(id, items, keepValue) {
   const el = document.getElementById(id);
   const prev = keepValue ? el.value : null;
-  el.innerHTML = items.map(x => `<option value="${x[0]}">${x[1]} — ${fmt(x[2])}</option>`).join('');
+  el.innerHTML = items.map(x =>
+    `<option value="${x[0]}">${x[1]}${x[2] !== undefined ? ' — ' + fmt(x[2]) : ''}</option>`
+  ).join('');
   if (prev && items.some(x => x[0] === prev)) el.value = prev;
 }
 
@@ -281,9 +283,18 @@ function render() {
   const ssd = find(SSD, document.getElementById('ssd').value);
   const psu = find(PSU, document.getElementById('psu').value);
   const cse = find(CASES, document.getElementById('case').value);
-  if (!cpu || !gpu || !mb || !ram || !ssd || !psu || !cse) return;
+  const configBox = document.getElementById('configBox');
+  const totalEl = document.getElementById('total');
+  const warnEl = document.getElementById('configWarn');
 
-  let total = cpu[2] + gpu[2] + mb[2] + ram[2] + ssd[2] + psu[2] + cse[2];
+  if (!cpu || !gpu || !mb || !ram || !ssd || !psu || !cse) {
+    configBox.innerHTML = '';
+    totalEl.textContent = '';
+    warnEl.innerHTML = '<div class="warn">Выберите комплектующие во всех полях.</div>';
+    return;
+  }
+
+  const total = cpu[2] + gpu[2] + mb[2] + ram[2] + ssd[2] + psu[2] + cse[2];
 
   let rows = `
     <ul class="comp">
@@ -305,30 +316,49 @@ function render() {
     <a class="btn small" href="https://www.ozon.ru/search/?text=${q(cpu[1])}" target="_blank">Ozon</a>
   </p>`;
 
-  document.getElementById('configBox').innerHTML = rows;
-  document.getElementById('total').innerHTML = `💰 Общая цена сборки: <b>${fmt(total)}</b>`;
+  configBox.innerHTML = rows;
+  totalEl.innerHTML = `💰 Общая цена сборки: <b>${fmt(total)}</b>`;
 
   let warn = '';
   if (gpu[3] + 150 > psu[3]) warn += `⚠️ БП слабоват: видеокарте нужно ${gpu[3]} Вт + 150 Вт на систему, а БП — ${psu[3]} Вт.<br>`;
   if (sid === 'am3p' && gpu[0] === 'none') warn += '⚠️ У процессоров FX нет встроенной графики — выберите видеокарту.<br>';
   if (sid === 'am3p') warn += 'ℹ️ AM3+ — платформа 2011–2016 гг., годится только для б/у-сборки.<br>';
-  document.getElementById('configWarn').innerHTML = warn ? `<div class="warn">${warn}</div>` : '';
+  warnEl.innerHTML = warn ? `<div class="warn">${warn}</div>` : '';
 }
 
 // ==================== ПОДБОР ПО БЮДЖЕТУ ====================
 function buildCand(sid, gpu, cpu, budget) {
-  const ramList = RAM[sid];
-  const minGb = gpu[2] > 0 ? 32 : 16;
-  let ram = ramList.find(r => r[3] >= minGb) || ramList[ramList.length - 1];
-  let mb = MB[sid][0];
-  let ssd = find(SSD,'ssd_1t');
   const psus = PSU.filter(p => p[3] >= gpu[3] + 150);
   if (!psus.length) return null;
   const psu = psus.reduce((a,b) => a[2] < b[2] ? a : b);
+  let mb = MB[sid][0];
   let cse = find(CASES,'m6');
-  const tot = () => gpu[2] + cpu[2] + mb[2] + ram[2] + ssd[2] + psu[2] + cse[2];
-  if (tot() > budget) { ssd = find(SSD,'ssd_512'); if (tot() > budget) { ssd = find(SSD,'ssd_240'); if (tot() > budget) return null; } }
-  const up = (cur, list) => { let best = cur; for (const o of list) if (o[2] > best[2] && tot() - cur[2] + o[2] <= budget) best = o; return best; };
+  const ramList = RAM[sid];
+  const minGb = gpu[3] > 0 ? 16 : 8; // для игр минимум 16 ГБ, для офиса — 8
+  const fixed = () => gpu[2] + cpu[2] + mb[2] + psu[2] + cse[2];
+  const fit = (r, s) => fixed() + r[2] + s[2] <= budget;
+
+  // память: самый дорогой вариант нужного объёма, который влезает вместе с SSD 1 ТБ
+  let ram = null;
+  for (let i = ramList.length - 1; i >= 0; i--) {
+    if (ramList[i][3] >= minGb && fit(ramList[i], find(SSD,'ssd_1t'))) { ram = ramList[i]; break; }
+  }
+  let ssd = find(SSD,'ssd_1t');
+  if (!ram) { // экономим: меньший объём памяти и маленький SSD
+    for (const r of ramList) { if (fit(r, find(SSD,'ssd_240'))) { ram = r; break; } }
+    if (!ram) return null;
+    ssd = find(SSD,'ssd_240');
+  }
+  if (!fit(ram, ssd)) ssd = find(SSD,'ssd_512');
+  if (!fit(ram, ssd)) ssd = find(SSD,'ssd_240');
+  if (!fit(ram, ssd)) return null;
+
+  const tot = () => fixed() + ram[2] + ssd[2];
+  const up = (cur, list) => {
+    let best = cur;
+    for (const o of list) if (o[2] > best[2] && tot() - cur[2] + o[2] <= budget) best = o;
+    return best;
+  };
   ssd = up(ssd, SSD); ram = up(ram, ramList); cse = up(cse, CASES); mb = up(mb, MB[sid]);
   return {sid, gpu, cpu, mb, ram, ssd, psu, case:cse, total: tot()};
 }
@@ -339,42 +369,42 @@ function pickByBudget() {
   if (!budget || budget < 20000) { msg.innerHTML = '<div class="warn">Минимальная стоимость сборки — 20 000 ₽.</div>'; return; }
   msg.innerHTML = '<div class="ok">Подбираю…</div>';
 
-  let best = null, bestKey = null;
+  let bestGame = null, bestOffice = null;
   for (const g of GPUs) {
-    if (g[0] === 'none') continue;
+    const isOffice = g[0] === 'none';
     for (const sid of PLAT_ORDER) {
       for (const c of CPUs[sid]) {
         if (g[2] > budget || c[2] > budget) continue;
-        if (!(0.15 * g[2] <= c[2] && c[2] <= 2.5 * g[2])) continue; // баланс ЦП/видеокарта
-        if (g[5] - c[3] > 6) continue;                              // процессор не старше карты на 6+ лет
+        if (!isOffice) { // баланс ЦП/видеокарта только для игровых сборок
+          if (!(0.15 * g[2] <= c[2] && c[2] <= 2.5 * g[2])) continue;
+          if (g[5] - c[3] > 6) continue; // процессор не старше карты на 6+ лет
+        }
         const r = buildCand(sid, g, c, budget);
         if (!r) continue;
-        const key = [GPU_RANK[g[0]], PLAT_ORDER.indexOf(sid), CPU_RANK[c[0]]];
-        if (!bestKey || key > bestKey) { bestKey = key; best = r; }
+        if (isOffice) {
+          if (!bestOffice || r.total < bestOffice.total) bestOffice = r;
+        } else {
+          const p = gpuPerf(g), pBest = bestGame ? gpuPerf(bestGame.gpu) : -1;
+          const plat = PLAT_ORDER.indexOf(sid);
+          const platBest = bestGame ? PLAT_ORDER.indexOf(bestGame.sid) : 99;
+          const cpuR = CPU_RANK[c[0]], cpuRBest = bestGame ? CPU_RANK[bestGame.cpu[0]] : -1;
+          if (p > pBest || (p === pBest && (plat < platBest || (plat === platBest && cpuR > cpuRBest)))) bestGame = r;
+        }
       }
     }
-    if (best && best.total <= budget) break;
   }
-
-  if (!best) { // офисный фолбэк на встроенной графике
-    for (const sid of ['am4','l1200','am3p']) {
-      const cpuId = sid === 'am4' ? 'r5600g' : sid === 'l1200' ? 'i511400' : null;
-      if (!cpuId) continue;
-      const c = find(CPUs[sid], cpuId);
-      const r = buildCand(sid, find(GPUs,'none'), c, budget);
-      if (r) { best = r; break; }
-    }
-  }
+  const best = bestGame || bestOffice;
   if (!best) { msg.innerHTML = '<div class="warn">В этот бюджет ничего не влезает. Попробуйте сумму побольше.</div>'; return; }
 
   const fps = best.gpu[4] !== '-' ? ` · ФПС ≈ ${best.gpu[4]}` : '';
   msg.innerHTML = `<div class="card">Сборка: <b>${best.gpu[1]}</b> + <b>${best.cpu[1]}</b> + ${best.mb[1]} + ${best.ram[1]} + ${best.ssd[1]} + ${best.psu[1]} + ${best.case[1]}<br>
     <div class="price-big">💰 Общая цена: <b>${fmt(best.total)}</b>${fps}</div>
-    <button class="btn" onclick='loadBuild(LAST_BUILD)'>Загрузить в конфигуратор</button></div>`;
+    <button class="btn" onclick='loadBuild(window.LAST_BUILD)'>Загрузить в конфигуратор</button></div>`;
   window.LAST_BUILD = best;
 }
 
 function loadBuild(r) {
+  if (!r) return;
   document.getElementById('socket').value = r.sid;
   syncSocket(r.sid);
   document.getElementById('cpu').value = r.cpu[0];
@@ -443,20 +473,28 @@ document.getElementById('mapFrame').src = 'https://yandex.ru/map-widget/v1/?mode
 document.getElementById('mapLink').href = 'https://yandex.ru/maps/?text=' + encodeURIComponent('ремонт компьютеров Моздок') + '&z=12';
 document.getElementById('cityMsg').textContent = 'Моздок: DNS, ул. Кирова, 66';
 
-// ==================== LOCALSTORAGE ====================
+// ==================== LOCALSTORAGE (защищено от ошибок окружения) ====================
 function saveConfig() {
-  const d = {};
-  ['socket','cpu','gpu','mb','ram','ssd','psu','case'].forEach(id => d[id] = document.getElementById(id).value);
-  localStorage.setItem('ps_helper_config', JSON.stringify(d));
-  alert('Сборка сохранена в браузере.');
+  try {
+    const d = {};
+    ['socket','cpu','gpu','mb','ram','ssd','psu','case'].forEach(id => d[id] = document.getElementById(id).value);
+    localStorage.setItem('ps_helper_config', JSON.stringify(d));
+    alert('Сборка сохранена в браузере.');
+  } catch(e) {
+    alert('Не удалось сохранить: хранилище браузера недоступно.');
+  }
 }
 function loadConfig() {
-  const s = localStorage.getItem('ps_helper_config');
-  if (!s) { alert('Сохранённых сборок нет.'); return; }
-  const d = JSON.parse(s);
-  syncSocket(d.socket);
-  ['cpu','gpu','mb','ram','ssd','psu','case'].forEach(id => { if (d[id]) document.getElementById(id).value = d[id]; });
-  render();
+  try {
+    const s = localStorage.getItem('ps_helper_config');
+    if (!s) { alert('Сохранённых сборок нет.'); return; }
+    const d = JSON.parse(s);
+    syncSocket(d.socket);
+    ['cpu','gpu','mb','ram','ssd','psu','case'].forEach(id => { if (d[id]) document.getElementById(id).value = d[id]; });
+    render();
+  } catch(e) {
+    alert('Не удалось загрузить сборку: хранилище браузера недоступно.');
+  }
 }
 
 // ==================== ИИ-ПОМОЩНИК ====================
@@ -466,7 +504,12 @@ function toggleChat() {
 }
 function chatAdd(text, who) {
   const log = document.getElementById('chatLog');
-  log.innerHTML += `<div class="${who}">${who === 'user' ? 'Вы: ' : '🤖: '}${text}</div>`;
+  const div = document.createElement('div');
+  div.className = who;
+  // текст пользователя вставляем как текст (защита от подмены разметки)
+  if (who === 'user') div.textContent = 'Вы: ' + text;
+  else div.innerHTML = '🤖: ' + text;
+  log.appendChild(div);
   log.scrollTop = log.scrollHeight;
 }
 function sendChat() {
@@ -491,7 +534,7 @@ function aiAnswer(t) {
   if (lower.includes('мастер') || lower.includes('ремонт') || lower.includes('сервис')) return 'Раздел «Мастерские по России» — выберите свой город кнопкой, карта покажет сервисы рядом. По умолчанию — Моздок.';
   if (lower.includes('am3') || lower.includes('am4') || lower.includes('am5')) return 'AM3+ — только под б/у-сборку (платформа 2011–2016), AM4 — оптимум по цене, AM5 — актуальная платформа с DDR5. Смена сокета автоматически меняет процессоры, платы и память.';
   if (lower.includes('корпус')) return 'Корпуса в списке от ARDOR Rare M6 (3 500 ₽) до LIAN LI O11 EVO XL (32 400 ₽, под E-ATX). Для мощных карт берите корпус с хорошей вентиляцией — CH560, H5 Flow или North XL.';
-  if (lower.includes('ssd') || lower.includes('накоп')) return 'SSD: 512 ГБ (3 500 ₽), 1 ТБ (6 000 ₽), 2 ТБ (14 000 ₽), 4 ТБ (26 000 ₽). Для игр optimum — 1–2 ТБ NVMe.';
+  if (lower.includes('ssd') || lower.includes('накоп')) return 'SSD: 512 ГБ (3 500 ₽), 1 ТБ (6 000 ₽), 2 ТБ (14 000 ₽), 4 ТБ (26 000 ₽). Для игр оптимум — 1–2 ТБ NVMe.';
   return 'Этот вопрос вне моей специализации — я помогаю со сборками ПК. Попробуйте найти ответ через <a href="https://yandex.ru/search/?text=' + encodeURIComponent(t) + '" target="_blank">поиск Яндекса</a>. Или напишите мне бюджет цифрой — подберу сборку!';
 }
 
